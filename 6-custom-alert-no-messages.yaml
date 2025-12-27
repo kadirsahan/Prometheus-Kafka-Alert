@@ -1,0 +1,36 @@
+---
+# Custom Alert: No Messages in Topic for 9 Minutes
+# This alert detects when topic "my-topic" has received no new messages in the last 9 minutes
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-custom-alerts
+  namespace: monitoring
+data:
+  kafka-custom-alerts.yaml: |
+    groups:
+    - name: kafka-custom
+      interval: 30s
+      rules:
+      # Alert when no messages received in topic for 9 minutes
+      - alert: KafkaTopicNoMessages
+        expr: |
+          (
+            sum by (topic) (
+              increase(kafka_topic_partition_current_offset{topic="my-topic"}[9m])
+            ) == 0
+          )
+          or
+          (
+            absent(kafka_topic_partition_current_offset{topic="my-topic"})
+          )
+        for: 1m
+        labels:
+          severity: critical
+          component: kafka
+          topic: my-topic
+        annotations:
+          summary: "No messages in topic my-topic for 9 minutes"
+          description: "Topic 'my-topic' has not received any new messages in the last 9 minutes. This may indicate a producer failure or upstream issue."
+          runbook: "Check producer applications, verify connectivity, review producer logs"

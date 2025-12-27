@@ -1,0 +1,253 @@
+# Updated Prometheus Values with Kafka Monitoring
+# Use this file to upgrade your Prometheus Helm release
+
+server:
+  persistentVolume:
+    enabled: true
+    size: 8Gi
+    storageClass: ""
+
+  retention: "15d"
+
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 250m
+      memory: 256Mi
+
+alertmanager:
+  enabled: true
+  persistentVolume:
+    enabled: true
+    size: 2Gi
+
+  resources:
+    limits:
+      cpu: 100m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+  # Mount the custom Alertmanager config
+  configMapOverrideName: "alertmanager-config"
+
+pushgateway:
+  enabled: false
+
+nodeExporter:
+  enabled: true
+
+kubeStateMetrics:
+  enabled: true
+
+# Add Kafka scrape configs
+serverFiles:
+  prometheus.yml:
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets:
+            - localhost:9090
+
+      # Kafka Exporter - for consumer lag and topic metrics
+      - job_name: 'kafka-exporter'
+        static_configs:
+          - targets: ['kafka-exporter.monitoring.svc.cluster.local:9308']
+            labels:
+              service: kafka-exporter
+              cluster: kraft-kafka-cluster
+
+      # Kafka Brokers - JMX metrics from Strimzi
+      - job_name: 'kafka-brokers'
+        static_configs:
+          - targets:
+            - 'kraft-kafka-cluster-kafka-brokers-0.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+            - 'kraft-kafka-cluster-kafka-brokers-1.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+            - 'kraft-kafka-cluster-kafka-brokers-2.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+            labels:
+              service: kafka-broker
+              cluster: kraft-kafka-cluster
+
+      # Kubernetes service discovery configs (from original values.yaml)
+      - job_name: kubernetes-apiservers
+        kubernetes_sd_configs:
+          - role: endpoints
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            action: keep
+            regex: default;kubernetes;https
+
+      - job_name: kubernetes-nodes
+        kubernetes_sd_configs:
+          - role: node
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: kubernetes_namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: kubernetes_pod_name
+
+  # Kafka alert rules
+  alerting_rules.yml:
+    groups:
+    - name: kafka
+      interval: 30s
+      rules:
+
+      # ============================================================================
+      # BROKER HEALTH ALERTS
+      # ============================================================================
+
+      # Alert: KafkaBrokerDown
+      # Purpose: Detects when Kafka cluster has fewer than expected brokers running
+      # Metric: kafka_brokers (from Kafka Exporter)
+      # Fires: When broker count < 3 for 5 minutes
+      # Impact: Reduced fault tolerance, potential data loss if more brokers fail
+      # Action: Check broker pods, node health, logs for crash reasons
+      - alert: KafkaBrokerDown
+        expr: kafka_brokers < 3
+        for: 5m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka broker is down"
+          description: "Kafka cluster has less than 3 brokers available. Current count: {{ $value }}"
+
+      # Alert: KafkaOfflinePartitions
+      # Purpose: Detects partitions with no active leader (cannot be read/written)
+      # Metric: kafka_controller_kafkacontroller_offlinepartitionscount (from Kafka Broker JMX)
+      # Fires: When any partition becomes offline for 5 minutes
+      # Impact: Data unavailability, producers/consumers cannot access those partitions
+      # Action: Check broker logs, controller logs, network connectivity between brokers
+      - alert: KafkaOfflinePartitions
+        expr: kafka_controller_kafkacontroller_offlinepartitionscount > 0
+        for: 5m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka has offline partitions"
+          description: "Kafka cluster has {{ $value }} offline partitions"
+
+      # Alert: KafkaUnderReplicatedPartitions
+      # Purpose: Detects partitions where replicas are not in-sync (ISR < total replicas)
+      # Metric: kafka_server_replicamanager_underreplicatedpartitions (from Kafka Broker JMX)
+      # Fires: When partitions have under-replicated state for 10 minutes
+      # Impact: Reduced fault tolerance, risk of data loss if leader fails
+      # Action: Check follower broker health, network latency, disk I/O performance
+      - alert: KafkaUnderReplicatedPartitions
+        expr: kafka_server_replicamanager_underreplicatedpartitions > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka has under-replicated partitions"
+          description: "Kafka broker {{ $labels.instance }} has {{ $value }} under-replicated partitions"
+
+      # ============================================================================
+      # CONSUMER LAG ALERTS (Detects when consumers fall behind producers)
+      # ============================================================================
+
+      # Alert: KafkaConsumerLagHigh
+      # Purpose: Detects when consumer is falling behind producer (gap > 1000 messages)
+      # Metric: kafka_consumergroup_lag (from Kafka Exporter)
+      # Calculation: topic_offset - consumer_offset
+      # Fires: When lag > 1000 messages for 10 minutes
+      # Impact: Delayed data processing, potential SLA violations
+      # Action: Check consumer health, processing speed, resource constraints (CPU/memory)
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumergroup_lag > 1000
+        for: 10m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka consumer group has high lag"
+          description: "Consumer group {{ $labels.consumergroup }} on topic {{ $labels.topic }} has lag of {{ $value }} messages"
+
+      # Alert: KafkaConsumerLagCritical
+      # Purpose: Detects critical consumer lag (gap > 10000 messages)
+      # Metric: kafka_consumergroup_lag (from Kafka Exporter)
+      # Calculation: topic_offset - consumer_offset
+      # Fires: When lag > 10000 messages for 5 minutes
+      # Impact: Severe processing delays, consumers may never catch up
+      # Action: Scale consumers, optimize processing logic, check for stuck consumers
+      - alert: KafkaConsumerLagCritical
+        expr: kafka_consumergroup_lag > 10000
+        for: 5m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka consumer group has critical lag"
+          description: "Consumer group {{ $labels.consumergroup }} on topic {{ $labels.topic }} has critical lag of {{ $value }} messages"
+
+      # ============================================================================
+      # CUSTOM ALERT: NO INCOMING MESSAGES (Detects stuck producers/Kafka Connect)
+      # ============================================================================
+
+      # Alert: KafkaTopicNoMessages
+      # Purpose: Detects when NO new messages arrive in my-topic for 9 minutes
+      # Use Case: Catches stuck Kafka Connect, hung producers, network errors, CDC failures
+      # Metric: kafka_topic_partition_current_offset (from Kafka Exporter)
+      # Logic: Checks if topic offset increased in last 9 minutes
+      #        - increase() = 0 means no new messages produced
+      #        - absent() handles case where metric doesn't exist
+      # Fires: When no offset increase detected for 9 minutes, alert after 1 minute
+      # Impact: Data pipeline stopped, no new data flowing from source (e.g., database)
+      # Action: Check Kafka Connect status, connector logs, source database, network connectivity
+      # Note: This is DIFFERENT from consumer lag - it detects producer-side issues
+      - alert: KafkaTopicNoMessages
+        expr: |
+          (
+            sum by (topic) (
+              increase(kafka_topic_partition_current_offset{topic="my-topic"}[9m])
+            ) == 0
+          )
+          or
+          (
+            absent(kafka_topic_partition_current_offset{topic="my-topic"})
+          )
+        for: 1m
+        labels:
+          severity: critical
+          component: kafka
+          topic: my-topic
+        annotations:
+          summary: "No messages in topic my-topic for 9 minutes"
+          description: "Topic 'my-topic' has not received any new messages in the last 9 minutes. This may indicate a producer failure, stuck Kafka Connect connector, or upstream database issue."

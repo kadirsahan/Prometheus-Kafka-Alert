@@ -1,0 +1,151 @@
+Recommended Approach: Helm Chart
+
+  The most flexible option is using the kube-prometheus-stack Helm chart, which includes:
+  - Prometheus Operator
+  - Prometheus instances
+  - Alertmanager
+  - Grafana
+  - Node exporter
+  - Kube-state-metrics
+
+  Steps:
+
+  1. Add the Helm repository:
+  helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+  helm repo update
+
+  2. Pull the chart for customization:
+  helm pull prometheus-community/kube-prometheus-stack --untar
+
+  3. Create a custom values file (e.g., custom-values.yaml) to override defaults
+  4. Install with customizations:
+  helm install prometheus prometheus-community/kube-prometheus-stack -f custom-values.yaml
+---
+kubectl create namespace monitoring
+
+helm install prometheus-operator prometheus-community/kube-prometheus-stack -n monitoring
+
+---
+Key Difference
+
+  - prometheus-community/prometheus - Standalone Prometheus server (simpler, just Prometheus)
+  - prometheus-community/kube-prometheus-stack - Full monitoring stack (Prometheus + Grafana + Alertmanager + operators)
+
+  Installation Steps
+
+  Here's how to install the standalone Prometheus chart:
+
+  # Add the Prometheus community Helm repository
+  helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+  helm repo update
+
+  # Install Prometheus (standalone)
+  helm install prometheus prometheus-community/prometheus \
+    --namespace monitoring \
+    --create-namespace
+
+  # Or with custom values file
+  helm install prometheus prometheus-community/prometheus \
+    --namespace monitoring \
+    --create-namespace \
+    --values values.yaml
+
+  Quick Customization Example
+
+  If you want to customize the installation, create a values.yaml:
+
+  server:
+    persistentVolume:
+      enabled: true
+      size: 8Gi
+
+    retention: "15d"
+
+  alertmanager:
+    enabled: true
+    persistentVolume:
+      enabled: true
+
+  pushgateway:
+    enabled: false
+
+  nodeExporter:
+    enabled: true
+
+  kubeStateMetrics:
+    enabled: true
+
+  Access Prometheus
+
+  After installation, you can access Prometheus using port-forward:
+
+  kubectl port-forward -n monitoring svc/prometheus-server 9090:80
+
+  Then visit http://localhost:9090
+---
+Installation Summary
+
+  Namespace: monitoring
+  Release: prometheus
+  Chart: prometheus-community/prometheus
+
+  Current Pod Status
+
+  - Node Exporters: 4/4 Running (deployed on all nodes)
+  - Server, Alertmanager, Kube State Metrics, Pushgateway: Creating containers
+
+  Access Prometheus
+
+  Once the pods are running, access Prometheus UI with:
+
+  kubectl port-forward -n monitoring svc/prometheus-server 9090:80
+
+  Then visit: http://localhost:9090
+
+  Access Alertmanager
+
+  kubectl port-forward -n monitoring svc/prometheus-alertmanager 9093:9093
+
+  Then visit: http://localhost:9093
+
+  Verify Installation
+
+  Check when all pods are ready:
+  kubectl get pods -n monitoring -w
+
+---
+
+● Perfect! I've created 6-custom-alert-no-messages.yaml with an alert that fires when no messages are produced to "my-topic" for 9 minutes.
+
+  How It Works
+
+  The alert uses this PromQL expression:
+  increase(kafka_topic_partition_current_offset{topic="my-topic"}[9m]) == 0
+
+  - Checks: The offset increase for "my-topic" over the last 9 minutes
+  - Triggers: When increase = 0 (no new messages)
+  - Fires after: 1 minute of meeting the condition
+  - Severity: Critical
+
+  To Apply This Alert
+
+  You have two options:
+
+  Option 1: Add to Updated Values File (Recommended)
+
+  I can add this alert rule to 5-values-updated.yaml under the alerting_rules.yml section, then you apply it all together:
+
+  helm upgrade prometheus prometheus-community/prometheus \
+    --namespace monitoring \
+    --values 5-values-updated.yaml
+
+  Option 2: Apply as Separate ConfigMap
+
+  Apply the ConfigMap directly (though Prometheus won't automatically load it without configuration):
+
+  kubectl apply -f 6-custom-alert-no-messages.yaml
+
+  Which option would you prefer? I recommend Option 1 - let me add this custom alert to the 5-values-updated.yaml file so everything is applied together.
+
+---
+

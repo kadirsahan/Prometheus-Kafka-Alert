@@ -1,0 +1,42 @@
+---
+# Additional scrape configs for Kafka monitoring
+# After applying this, you need to update Prometheus values.yaml to include:
+# serverFiles:
+#   prometheus.yml:
+#     scrape_configs:
+#       - job_name: 'kafka-exporter'
+#         static_configs:
+#           - targets: ['kafka-exporter.monitoring.svc.cluster.local:9308']
+#       - job_name: 'kafka-brokers'
+#         static_configs:
+#           - targets:
+#             - 'kraft-kafka-cluster-kafka-brokers-0.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+#             - 'kraft-kafka-cluster-kafka-brokers-1.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+#             - 'kraft-kafka-cluster-kafka-brokers-2.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+#
+# Note: This is a reference file. To actually apply these configs, we'll need to upgrade
+# the Prometheus Helm release with updated values.yaml
+
+# Alternative: Use Prometheus pod annotations for service discovery
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-kafka-scrape-config
+  namespace: monitoring
+data:
+  kafka-scrape.yaml: |
+    - job_name: 'kafka-exporter'
+      static_configs:
+        - targets: ['kafka-exporter.monitoring.svc.cluster.local:9308']
+          labels:
+            service: kafka-exporter
+
+    - job_name: 'kafka-brokers'
+      static_configs:
+        - targets:
+          - 'kraft-kafka-cluster-kafka-brokers-0.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+          - 'kraft-kafka-cluster-kafka-brokers-1.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+          - 'kraft-kafka-cluster-kafka-brokers-2.kraft-kafka-cluster-kafka-brokers.kraft-kafka.svc.cluster.local:9090'
+          labels:
+            service: kafka-broker
+            cluster: kraft-kafka-cluster

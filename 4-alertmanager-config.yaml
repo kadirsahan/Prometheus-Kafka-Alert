@@ -1,0 +1,145 @@
+---
+# Alertmanager Configuration
+# This ConfigMap contains Alertmanager routing and notification settings
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+      # Slack configuration (uncomment and fill in)
+      # slack_api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+
+      # Email configuration (uncomment and fill in)
+      # smtp_smarthost: 'smtp.gmail.com:587'
+      # smtp_from: 'alertmanager@example.com'
+      # smtp_auth_username: 'your-email@gmail.com'
+      # smtp_auth_password: 'your-app-password'
+      # smtp_require_tls: true
+
+    # Templates for alert notifications
+    templates:
+      - '/etc/alertmanager/*.tmpl'
+
+    # Route tree for alert distribution
+    route:
+      receiver: 'default-receiver'
+      group_by: ['alertname', 'cluster', 'service']
+      group_wait: 10s
+      group_interval: 10s
+      repeat_interval: 12h
+
+      routes:
+        # Critical alerts - immediate notification
+        - match:
+            severity: critical
+          receiver: 'critical-alerts'
+          group_wait: 5s
+          repeat_interval: 4h
+
+        # Kafka-specific alerts
+        - match:
+            component: kafka
+          receiver: 'kafka-alerts'
+          group_wait: 30s
+          repeat_interval: 6h
+          routes:
+            - match:
+                severity: critical
+              receiver: 'kafka-critical-alerts'
+              group_wait: 5s
+              repeat_interval: 2h
+
+        # Warning alerts
+        - match:
+            severity: warning
+          receiver: 'warning-alerts'
+          repeat_interval: 12h
+
+        # Info alerts
+        - match:
+            severity: info
+          receiver: 'info-alerts'
+          repeat_interval: 24h
+
+    # Inhibition rules - suppress alerts when other alerts are firing
+    inhibit_rules:
+      # Inhibit warning if critical is firing for the same alert
+      - source_match:
+          severity: 'critical'
+        target_match:
+          severity: 'warning'
+        equal: ['alertname', 'cluster', 'service']
+
+      # Inhibit consumer lag warnings if broker is down
+      - source_match:
+          alertname: 'KafkaBrokerDown'
+        target_match:
+          alertname: 'KafkaConsumerLagHigh'
+        equal: ['cluster']
+
+    # Receivers - define notification endpoints
+    receivers:
+      - name: 'default-receiver'
+        # Default receiver (can be empty or log-only)
+        # webhook_configs:
+        #   - url: 'http://localhost:5001/'
+
+      - name: 'critical-alerts'
+        # Slack example
+        # slack_configs:
+        #   - channel: '#critical-alerts'
+        #     title: 'Critical Alert: {{ .GroupLabels.alertname }}'
+        #     text: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+        #     send_resolved: true
+
+        # Email example
+        # email_configs:
+        #   - to: 'oncall@example.com'
+        #     headers:
+        #       Subject: 'CRITICAL: {{ .GroupLabels.alertname }}'
+        #     html: '{{ range .Alerts }}{{ .Annotations.description }}<br>{{ end }}'
+        #     send_resolved: true
+
+        # Webhook example
+        # webhook_configs:
+        #   - url: 'http://your-webhook-service/critical'
+        #     send_resolved: true
+
+      - name: 'kafka-alerts'
+        # Slack example for Kafka alerts
+        # slack_configs:
+        #   - channel: '#kafka-monitoring'
+        #     title: 'Kafka Alert: {{ .GroupLabels.alertname }}'
+        #     text: |
+        #       *Alert:* {{ .GroupLabels.alertname }}
+        #       *Severity:* {{ .CommonLabels.severity }}
+        #       *Description:* {{ range .Alerts }}{{ .Annotations.description }}{{ end }}
+        #     send_resolved: true
+
+      - name: 'kafka-critical-alerts'
+        # Multiple notification channels for critical Kafka alerts
+        # slack_configs:
+        #   - channel: '#kafka-critical'
+        #     title: 'CRITICAL Kafka Alert: {{ .GroupLabels.alertname }}'
+        #     text: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+        #     send_resolved: true
+
+        # email_configs:
+        #   - to: 'kafka-oncall@example.com'
+        #     headers:
+        #       Subject: 'CRITICAL KAFKA: {{ .GroupLabels.alertname }}'
+        #     send_resolved: true
+
+      - name: 'warning-alerts'
+        # slack_configs:
+        #   - channel: '#alerts-warning'
+        #     send_resolved: true
+
+      - name: 'info-alerts'
+        # slack_configs:
+        #   - channel: '#alerts-info'
+        #     send_resolved: true

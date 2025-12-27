@@ -1,0 +1,150 @@
+---
+# Kafka Alert Rules ConfigMap
+# This needs to be mounted to Prometheus and referenced in serverFiles
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-alert-rules
+  namespace: monitoring
+data:
+  kafka-alerts.yaml: |
+    groups:
+    - name: kafka
+      interval: 30s
+      rules:
+      # Kafka Broker Alerts
+      - alert: KafkaBrokerDown
+        expr: kafka_brokers < 3
+        for: 5m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka broker is down"
+          description: "Kafka cluster has less than 3 brokers available. Current count: {{ $value }}"
+
+      - alert: KafkaOfflinePartitions
+        expr: kafka_controller_kafkacontroller_offlinepartitionscount > 0
+        for: 5m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka has offline partitions"
+          description: "Kafka cluster has {{ $value }} offline partitions"
+
+      - alert: KafkaUnderReplicatedPartitions
+        expr: kafka_server_replicamanager_underreplicatedpartitions > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka has under-replicated partitions"
+          description: "Kafka broker {{ $labels.instance }} has {{ $value }} under-replicated partitions"
+
+      - alert: KafkaISRShrink
+        expr: rate(kafka_server_replicamanager_isrshrinkspersec[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka ISR is shrinking"
+          description: "Kafka broker {{ $labels.instance }} ISR is shrinking at rate {{ $value }}"
+
+      - alert: KafkaISRExpand
+        expr: rate(kafka_server_replicamanager_isrexpandspersec[5m]) > 0
+        for: 5m
+        labels:
+          severity: info
+          component: kafka
+        annotations:
+          summary: "Kafka ISR is expanding"
+          description: "Kafka broker {{ $labels.instance }} ISR is expanding at rate {{ $value }}"
+
+      # Consumer Group Lag Alerts
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumergroup_lag > 1000
+        for: 10m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka consumer group has high lag"
+          description: "Consumer group {{ $labels.consumergroup }} on topic {{ $labels.topic }} has lag of {{ $value }} messages"
+
+      - alert: KafkaConsumerLagCritical
+        expr: kafka_consumergroup_lag > 10000
+        for: 5m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka consumer group has critical lag"
+          description: "Consumer group {{ $labels.consumergroup }} on topic {{ $labels.topic }} has critical lag of {{ $value }} messages"
+
+      # Topic Alerts
+      - alert: KafkaTopicLowInSyncReplicas
+        expr: kafka_topic_partition_in_sync_replica < 2
+        for: 5m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka topic has low in-sync replicas"
+          description: "Topic {{ $labels.topic }} partition {{ $labels.partition }} has only {{ $value }} in-sync replicas"
+
+      # Performance Alerts
+      - alert: KafkaHighRequestRate
+        expr: rate(kafka_network_requestmetrics_requests_total[5m]) > 1000
+        for: 10m
+        labels:
+          severity: info
+          component: kafka
+        annotations:
+          summary: "Kafka has high request rate"
+          description: "Kafka broker {{ $labels.instance }} has request rate of {{ $value }} req/s"
+
+      - alert: KafkaHighProduceLatency
+        expr: kafka_network_requestmetrics_totaltimems{request="Produce",quantile="0.99"} > 1000
+        for: 5m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka has high produce latency"
+          description: "Kafka broker {{ $labels.instance }} p99 produce latency is {{ $value }}ms"
+
+      - alert: KafkaHighFetchLatency
+        expr: kafka_network_requestmetrics_totaltimems{request="FetchConsumer",quantile="0.99"} > 1000
+        for: 5m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka has high fetch latency"
+          description: "Kafka broker {{ $labels.instance }} p99 fetch latency is {{ $value }}ms"
+
+      # Disk Usage Alerts
+      - alert: KafkaLogDirectoryDiskFull
+        expr: (kafka_log_log_size / (kafka_log_log_size + 1e9)) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Kafka log directory is filling up"
+          description: "Kafka broker {{ $labels.instance }} log directory is {{ $value | humanizePercentage }} full"
+
+      # ZooKeeper-related alerts (if using ZooKeeper mode)
+      # Since you're using KRaft mode, these are commented out
+      # - alert: KafkaZookeeperDisconnected
+      #   expr: kafka_server_sessionexpirelistener_zookeeperdisconnectspersec > 0
+      #   for: 5m
+      #   labels:
+      #     severity: critical
+      #     component: kafka
+      #   annotations:
+      #     summary: "Kafka disconnected from ZooKeeper"
+      #     description: "Kafka broker {{ $labels.instance }} is disconnected from ZooKeeper"
